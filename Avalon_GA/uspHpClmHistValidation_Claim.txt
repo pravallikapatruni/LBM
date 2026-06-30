@@ -1,0 +1,428 @@
+USE [HpClaimHistoryStaging]
+GO
+/****** Object:  StoredProcedure [dbo].[uspHpClmHistValidation_Claim]    Script Date: 9/26/2022 12:29:38 PM ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+
+
+
+
+
+ALTER PROCEDURE [dbo].[uspHpClmHistValidation_Claim]
+AS
+BEGIN
+
+	SET NOCOUNT ON;
+
+	DECLARE @DateMask VARCHAR(100) = '[0-2][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
+	DECLARE @TimeMask VARCHAR(100) = '[0-9][0-9][.:][0-9][0-9][.:][0-9][0-9]'
+	DECLARE @NumberOfLinesMask VARCHAR(100) = '[\+-][0-9][0-9][0-9]' 
+	DECLARE @DecimalMask VARCHAR(100) = '[\+-][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].[0-9][0-9]' 
+
+	-- Validate Claim Header
+	;WITH 
+	cteValClaimHdr AS
+	(
+		SELECT
+			RelativeRecordNumber,
+
+			CASE WHEN COALESCE([HpClaimNumber], '') = ''
+				THEN '011'		-- MISSING CLAIM NUMBER
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([ClaimSubmissionTypeCode], '') = ''
+				THEN '509' -- MISSING CLAIM TYPE CODE
+				ELSE CASE WHEN [ClaimSubmissionTypeCode] NOT IN ('I', 'P')
+					THEN '510' -- INVALID CLAIM TYPE CODE
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([HpClaimSystemId], '') = ''
+				THEN '511' -- MISSING CLAIM SYSTEM ID
+				ELSE ''
+			END 
+			+
+			CASE WHEN COALESCE([NumberOfLines], '') = ''
+				THEN '021' -- MISSING NUMBER OF LINES
+				ELSE CASE WHEN TRY_PARSE([NumberOfLines] AS INT) IS NULL
+					THEN '022' -- INVALID NUMBER OF LINES
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([ServiceFromDate], '') = ''
+				THEN '027' -- MISSING FROM DATE OF SERVI[ClaimResolvedDate]CE
+				ELSE CASE WHEN [ServiceFromDate] NOT LIKE @DateMask
+					THEN '028' -- INVALID FROM DATE OF SERVICE
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([ServiceToDate], '') = ''
+				THEN '029' -- MISSING TO DATE OF SERVICE
+				ELSE CASE WHEN [ServiceToDate] NOT LIKE @DateMask
+					THEN '030' -- INVALID TO DATE OF SERVICE
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([ClaimReceivedDate], '') = ''
+				THEN '025' -- MISSING CLAIM RECEIVED DATE
+				ELSE CASE WHEN [ClaimReceivedDate] NOT LIKE @DateMask
+					THEN '026' -- INVALID CLAIM RECEIVED DATE
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([ClaimResolvedDate], '') = ''
+				THEN '037' -- MISSING CLAIM RESOLVED DATE
+				ELSE CASE WHEN [ClaimResolvedDate] NOT LIKE @DateMask
+					THEN '038' -- INVALID CLAIM RESOLVED DATE
+					ELSE ''
+				END
+			END 
+			+    
+			CASE WHEN COALESCE([ClaimPaymentDate], '') <> ''    -- Value is optional. EVK 2021-06-21
+				-- THEN '039' -- MISSING CLAIM PAID DATE   
+				AND [ClaimPaymentDate] NOT LIKE @DateMask
+					THEN '040' -- INVALID CLAIM PAID DATE
+					ELSE ''				
+			END 
+		
+		/*--Juan - 03/28/22: Per Lewis Request - COMMENTED OUT FOR OPTUM, we don’t expect to get this in all cases – especially for Host claims.
+		+
+			CASE WHEN COALESCE([HpUniqueMemberId], '') = ''
+				THEN '512' -- MISSING PATIENT NUMBER
+				ELSE ''
+			END 
+
+       */
+			+
+			CASE WHEN COALESCE([HealthPlanGroupId], '') = ''
+				THEN '513' -- MISSING HEALTH PLAN GROUP ID
+				ELSE ''
+			END 
+			+
+			CASE WHEN COALESCE([HealthPlanGroupName], '') = ''
+				THEN '514' -- MISSING HEALTH PLAN GROUP NAME
+				ELSE ''
+			END 
+			+
+			--JUan 07/29/2022: Per Lewis Request - Made change to only reject if Blue Card Indicator <> '1'
+			CASE WHEN COALESCE([IdCardNumber], '') = ''
+			     AND ItsPlanCode <> '1'
+				THEN '012' -- MISSING CARD IDENTIFIER
+				ELSE ''
+			END 
+			+
+			CASE WHEN COALESCE([ValidPatientIndicator], '') = ''
+				THEN '515' -- MISSING VALID PATIENT INDICATOR
+				ELSE CASE WHEN [ValidPatientIndicator] NOT IN ('Y', 'N', 'U')
+					THEN '516' -- INVALID PATIENT INDICATOR
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([PatientFirstName], '') = ''
+				THEN '015' -- MISSING PATIENT FIRST NAME
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([PatientLastName], '') = ''
+				THEN '016' -- MISSING PATIENT LAST NAME
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([PatientBirthDate], '') = ''
+				THEN '017' -- MISSING PATIENT DATE OF BIRTH
+				ELSE CASE WHEN [PatientBirthDate] NOT LIKE @DateMask
+					THEN '018' -- INVALID PATIENT DATE OF BIRTH
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE([PatientGenderCode], '') NOT IN ('M', 'F', 'U')
+				THEN '019' -- INVALID GENDER
+				ELSE ''
+			END 
+			+
+			CASE WHEN COALESCE([IcdRevisionNumber], '') NOT IN ('09', '10')
+				THEN '020'	-- INVALID ICD VERSION
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([PrimaryDiagnosisCode], '') = '' AND COALESCE([ClaimSubmissionTypeCode], '') = 'I'
+				THEN '517' -- MISSING PRIMARY DIAGNOSIS CODE FOR INSTITUTIONAL CLAIM
+				ELSE ''
+			END
+			+ /*
+			CASE WHEN COALESCE([BillingProviderEinNumber], '')  = ''
+				THEN '518'	-- MISSING BILLING PROVIDER TAX ID
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([BillingProviderNpiNumber], '')  = ''
+				THEN '519'	-- MISSING BILLING PROVIDER NPI
+				ELSE ''
+			END
+			+ */
+			CASE WHEN COALESCE([BillTypeCode], '') = '' AND COALESCE([ClaimSubmissionTypeCode], '') = 'I'
+				THEN '520' -- MISSING BILL TYPE FOR INSTITUTIONAL CLAIM
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([ItsPlanCode], '') = ''
+				THEN '023' -- MISSING BLUE CARD INDICATOR
+				ELSE CASE WHEN [ItsPlanCode] NOT IN ('0', '1', '2')
+					THEN '024' -- INVALID BLUE CARD INDICATOR
+					ELSE ''
+				END
+			END
+			+
+			CASE WHEN COALESCE([PredeterminationIndicator], '') = ''
+				THEN '521' -- MISSING PREDETERMINATION INDICATOR
+				ELSE CASE WHEN [PredeterminationIndicator] NOT IN ('Y', 'N')
+					THEN '522' -- INVALID PREDETERMINATION INDICATOR
+					ELSE ''
+				END
+			END
+			+
+			CASE WHEN COALESCE([ClaimAdjustmentFlag], '') NOT IN ('0', '1', '2')
+				THEN '036' -- INVALID CLAIM ADJUSTMENT INDICATOR
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([ClaimHeaderPaidDeniedIndicator], '') = ''
+				THEN '045' -- MISSING PAID/DENIED INDICATOR
+				ELSE CASE WHEN [ClaimHeaderPaidDeniedIndicator] NOT IN ('P', 'D')
+					THEN '046' -- INVALID PAID/DENIED INDICATOR
+					ELSE ''
+				END
+			END
+			+
+			CASE WHEN COALESCE([LineOfBusinessCode], '')  = ''
+				THEN '523'	-- MISSING LINE OF BUSINESS CODE
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([FundingStatusCode], '')  = ''
+				THEN '524'	-- MISSING OR INVALID FUNDING STATUS CODE
+				ELSE CASE WHEN [FundingStatusCode] NOT IN ('10', '20', '30', '40', '50', '99')
+				   THEN '524' -- MISSING OR INVALID FUNDING STATUS CODE
+				ELSE ''
+				END
+			END
+			--+
+			--CASE WHEN COALESCE([MembershipQualifierCode], '')  = ''
+			--	THEN '536'	-- MISSING MEMBERSHIP OR INVALID QUALIFIER CODE
+			--	ELSE CASE WHEN [MembershipQualifierCode] NOT IN ('0', '1', '2', '9')
+			--		THEN '536' -- MISSING MEMBERSHIP OR INVALID QUALIFIER CODE
+			--	ELSE ''
+			--	END
+			--END
+			+
+			CASE WHEN COALESCE([TpaIndicator], '') NOT IN ('Y', 'N')
+				THEN '061' -- INVALID THIRD-PARTY ADMINISTRATOR INDICATOR
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE([HistoryEvaluationIndicator], '') = ''
+				THEN '527' -- MISSING HISTORY EVALUATION INDICATOR
+				ELSE CASE WHEN [HistoryEvaluationIndicator] NOT IN ('Y', 'N')
+					THEN '528' -- INVALID HISTORY EVALUATION INDICATOR
+					ELSE ''
+				END
+			END
+			+ 
+			CASE WHEN MalformedRecordIndicator = 'Y' 
+			   THEN '585' -- MALFORMED RECORD INDICATOR
+			   ELSE ''
+            END
+			+
+/*NOT IMPLEMENTED FOR NOW.
+			--+
+			--CASE WHEN COALESCE([BillingProviderInternalID], '') = ''
+			--	THEN '584' -- INVALID BILLING PROVIDER INTERNAL ID
+			--	ELSE ''
+			--END
+			--+ 
+			--CASE WHEN COALESCE([PrimaryCarePhysicianInternalID], '') = ''
+			--	THEN '585' -- INVALID PRIMARY CARE PHYSICIAN INTERNAL ID
+			--	ELSE ''
+			--END
+			+ 
+            CASE WHEN COALESCE([JurisdictionStateCode], '') = ''
+				THEN '586' -- INVALID JURISDICTION STATE CODE
+				ELSE ''
+			END
+			+ 
+			CASE WHEN COALESCE([PlanReportingUnit1Name], '') = ''
+				THEN '587' -- INVALID PLAN REPORTING UNIT 1 NAME
+				ELSE ''
+			END
+			+ 
+			CASE WHEN COALESCE([PlanReportingUnit2Name], '') = ''
+				THEN '588' -- INVALID PLAN REPORTING UNIT 2 NAME
+				ELSE ''
+			END
+			+ 
+			CASE WHEN COALESCE([PlanReportingUnit3Name], '') = ''
+				THEN '589' -- INVALID PLAN REPORTING UNIT 3 NAME
+				ELSE ''
+			END
+			+ 
+			CASE WHEN COALESCE([ClaimHeaderUDF1Value], '') = ''
+				THEN '590' -- INVALID CLAIM HEADER UDF 1 VALUE
+				ELSE ''
+			END
+			+ 
+			CASE WHEN COALESCE([AttendingProviderNPI], '') = ''
+				THEN '591' -- INVALID ATTENDING PROVIDER NPI
+				ELSE ''
+			END
+			--+ 
+			--CASE WHEN COALESCE([AttendingProviderInternalID], '') = ''
+			--	THEN '592' -- INVALID ATTENDING PROVIDER INTERNAL ID
+			--	ELSE ''
+			--END
+			+ 
+*/
+			IIF(COALESCE(ClaimEnteredDate,'') = '' OR
+			  ClaimEnteredDate LIKE @DateMask AND (ISDATE(ClaimEnteredDate)=1),'','538')
+			AS ErrorCodeList
+		FROM
+			[dbo].[HpClmHistClaimHdr_AsIs]
+	)
+	INSERT INTO [dbo].[HpClmHistClaimHdr_Error]
+	(
+		RelativeRecordNumber
+	,	ErrorCodeList
+	)
+	SELECT
+		RelativeRecordNumber
+	,	ErrorCodeList
+	FROM 
+		cteValClaimHdr
+	WHERE 
+		ErrorCodeList <> ''
+
+	MERGE [dbo].[HpClmHistClaimHdr_Error] AS TGT
+	USING 
+	(
+		SELECT
+			HDR.RelativeRecordNumber
+		,	'068' AS ErrorCodeList	-- 068	NUMBER OF LINES MISMATCH
+		FROM
+		(
+			SELECT
+				ClaimHeaderRelativeRecordNumber
+			,	COUNT(1) AS LineCount
+			FROM
+				[dbo].[HpClmHistClaimLne_AsIs]
+			GROUP BY
+				ClaimHeaderRelativeRecordNumber
+		) MISMATCH
+		INNER JOIN [dbo].[HpClmHistClaimHdr_AsIs] HDR ON MISMATCH.ClaimHeaderRelativeRecordNumber = HDR.RelativeRecordNumber
+		WHERE
+			MISMATCH.LineCount <> TRY_PARSE([NumberOfLines] AS INT)
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.[ErrorCodeList] + SRC.[ErrorCodeList]
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);	
+
+  /*
+     EVK 2021-04-01
+	 Apply generated id logic to determine if a claim is 
+	 a duplicate.
+  */
+  DECLARE @idGenMethod VARCHAR(250);
+  
+  SELECT 
+    @idGenMethod = m.HpClaimIdGenerationMethodDescription
+   FROM HpClmHistFileHdr_AsIs h
+    JOIN EtlPlanConfig c 
+    ON c.HealthPlanId = h.HealthPlanId
+    JOIN HealthplanIDGenerationXref id
+    ON id.PlanConfigKey = c.PlanConfigKey
+    JOIN HpClaimIdGenerationMethod m
+    ON m.HpClaimIdGenerationMethodKey = id.HpClaimIdGenerationMethodKey;
+
+   DROP TABLE IF EXISTS #checkDup;
+   SELECT 
+     HpClaimGeneratedId = 
+	   CASE
+	     WHEN @idGenMethod = 'Default'
+	      THEN HpClaimNumber
+         WHEN @idGenMethod = 'AltHpClaimNumber' 
+	      THEN AltHpClaimNumber
+         ELSE HpClaimNumber
+	   END
+     ,RelativeRecordNumber
+	 INTO #checkDup
+   FROM dbo.HpClmHistClaimHdr_AsIs h;   
+
+   	MERGE [dbo].[HpClmHistClaimHdr_Error] AS TGT
+	USING 
+	(
+		SELECT
+			RelativeRecordNumber
+		,	'501' AS ErrorCodeList	-- DUPLICATE CLAIM NUMBER
+		FROM
+		(
+			SELECT 
+				RelativeRecordNumber
+			,	ROW_NUMBER() OVER (PARTITION BY HpClaimGeneratedId ORDER BY RelativeRecordNumber DESC) AS RowNumber
+			 FROM 
+				#checkDup
+		) DUPES
+		WHERE RowNumber > 1
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.ErrorCodeList + SRC.ErrorCodeList
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);
+
+	MERGE [dbo].[HpClmHistClaimHdr_Error] AS TGT
+	USING 
+	(
+		SELECT
+			HDR.RelativeRecordNumber
+		,	'503' AS ErrorCodeList	-- 503	CLAIM HEADER WITHOUT LINES
+		FROM
+					[dbo].[HpClmHistClaimHdr_AsIs] HDR
+		LEFT JOIN	[dbo].[HpClmHistClaimLne_AsIs] LNE ON HDR.RelativeRecordNumber = LNE.ClaimHeaderRelativeRecordNumber
+		WHERE	
+			LNE.RelativeRecordNumber IS NULL
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.[ErrorCodeList] + SRC.[ErrorCodeList]
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);	
+
+	-- Mark invalid claims and associated lines as invalid for inclusion in Error File
+	UPDATE	HDR
+	SET		HDR.IncludeInErrorFileFlag = 1
+	FROM
+				[dbo].[HpClmHistClaimHdr_AsIs] HDR
+	INNER JOIN	[dbo].[HpClmHistClaimHdr_Error] ERR ON HDR.RelativeRecordNumber = ERR.RelativeRecordNumber
+
+	UPDATE	LNE
+	SET		LNE.IncludeInErrorFileFlag = 1
+	FROM	
+				[dbo].[HpClmHistClaimHdr_AsIs] HDR
+	INNER JOIN	[dbo].[HpClmHistClaimLne_AsIs] LNE ON HDR.RelativeRecordNumber = LNE.ClaimHeaderRelativeRecordNumber
+	WHERE	HDR.IncludeInErrorFileFlag = 1
+
+
+END

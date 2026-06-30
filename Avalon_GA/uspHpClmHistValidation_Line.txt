@@ -1,0 +1,418 @@
+USE [HpClaimHistoryStaging]
+GO
+/****** Object:  StoredProcedure [dbo].[uspHpClmHistValidation_Line]    Script Date: 9/26/2022 12:31:13 PM ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+
+
+
+ALTER PROCEDURE [dbo].[uspHpClmHistValidation_Line]
+AS
+BEGIN
+
+	SET NOCOUNT ON;
+
+	DECLARE @DateMask VARCHAR(100) = '[0-2][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'
+	DECLARE @DecimalMask VARCHAR(100) = '[\+-][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].[0-9][0-9]'
+	DECLARE @UnitsMask VARCHAR(100) = '[\+-][0-9][0-9][0-9][0-9][0-9]'
+	DECLARE @LineNumberMask VARCHAR(100) = '[\+-][0-9][0-9][0-9]';
+
+	-- EVK 2021-06-29
+	DECLARE @OverrideAdjudicatedProcCodeIndicator BIT;
+
+    SELECT @OverrideAdjudicatedProcCodeIndicator = c.OverrideAdjudicatedProcCodeIndicator FROM HpClmHistFileHdr_AsIs f
+     JOIN EtlPlanConfig c ON
+     f.HealthPlanId = c.HealthPlanId;
+	 	 
+	-- Validate Claim Line
+	;WITH 
+	cteValClaimLne AS
+	(
+		SELECT
+			LNE.RelativeRecordNumber,
+
+			CASE WHEN COALESCE(LNE.[HpClaimNumber], '') = ''
+				THEN '011'		-- MISSING CLAIM NUMBER
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[ServiceFromDate], '') = ''
+				THEN '027' -- MISSING FROM DATE OF SERVICE
+				ELSE CASE WHEN LNE.[ServiceFromDate] NOT LIKE @DateMask
+					THEN '028' -- INVALID FROM DATE OF SERVICE
+					ELSE ''
+				END
+			END 
+			+
+			CASE WHEN COALESCE(LNE.[ServiceToDate], '') = ''
+				THEN '029' -- MISSING TO DATE OF SERVICE
+				ELSE CASE WHEN LNE.[ServiceToDate] NOT LIKE @DateMask
+					THEN '030' -- INVALID TO DATE OF SERVICE
+					ELSE ''
+				END
+			END
+			+
+			CASE WHEN COALESCE(LNE.[PlaceOfServiceCode], '') = '' AND COALESCE(HDR.[ClaimSubmissionTypeCode], '') = 'P'
+				THEN '529'		-- MISSING HIPAA PLACE OF SERVICE
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[AdjudicatedProcedureCode], '') = '' AND COALESCE(HDR.[ClaimSubmissionTypeCode], '') = 'P'
+			    AND @OverrideAdjudicatedProcCodeIndicator = 0   -- EVK 2021-06-29
+				THEN '530' -- MISSING ADJUDICATED PROCEDURE CODE FOR PROFESSIONAL CLAIM
+				ELSE ''
+			END
+			+
+		/*	CASE WHEN COALESCE(LNE.[OriginalProcedureCode], '') = '' AND COALESCE(HDR.[ClaimSubmissionTypeCode], '') = 'P'
+				THEN '531' -- MISSING BILLED PROCEDURE CODE FOR PROFESSIONAL CLAIM
+				ELSE ''
+			END */
+			+
+			CASE WHEN COALESCE(LNE.[PaidUnitsQuantity], '') = ''
+				THEN '069' -- MISSING PAID UNITS
+				ELSE CASE WHEN COALESCE(LNE.[PaidUnitsQuantity], '') <> '' AND  TRY_PARSE(LNE.[PaidUnitsQuantity] AS INT) IS NULL
+					THEN '070'	-- INVALID PAID UNITS
+					ELSE ''
+				END
+			END
+			+
+			CASE WHEN COALESCE(LNE.[RevenueCode], '') = '' AND COALESCE(HDR.[ClaimSubmissionTypeCode], '') = 'I'
+				THEN '532' -- MISSING REVENUE CODE FOR INSTITUTIONAL CLAIM
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[Diagnosis01PointerNumber], '') = '' AND COALESCE(HDR.[ClaimSubmissionTypeCode], '') = 'P'
+				THEN '533' -- MISSING DIAGNOSIS CODE POINTER FOR PROFESSIONAL CLAIM
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[InNetworkIndicator], '') NOT IN ('Y', 'N')
+				THEN '071'	-- INVALID NETWORK INDICATOR
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[ClaimLinePaidDeniedIndicator], '') = ''
+				THEN '045' -- MISSING PAID/DENIED INDICATOR
+				ELSE CASE WHEN COALESCE(LNE.[ClaimLinePaidDeniedIndicator], '') NOT IN ('P', 'D')
+					THEN '046'	-- INVALID PAID/DENIED INDICATOR
+					ELSE ''
+				END
+			END 
+			+
+			/*
+			CASE WHEN COALESCE(LNE.[LineStatusCode], '') = '' AND COALESCE(LNE.[ClaimLinePaidDeniedIndicator], '') = 'D'
+				THEN '534' -- MISSING LINE STATUS CODE ON DENIED SERVICE LINE
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[LineStatusDescription], '') = '' AND COALESCE(LNE.[ClaimLinePaidDeniedIndicator], '') = 'D'
+				THEN '535' -- MISSING LINE STATUS DESCRIPTION ON DENIED SERVICE LINE
+				ELSE ''
+			END
+			+*/
+			CASE WHEN COALESCE(LNE.[ChargeAmount], '') <> '' AND TRY_PARSE(LNE.[ChargeAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '047' -- INVALID TOTAL CHARGE AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[PaymentAmount], '') <> '' AND TRY_PARSE(LNE.[PaymentAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '048' -- INVALID PAYMENT AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[AllowedAmount], '') <> '' AND TRY_PARSE(LNE.[AllowedAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '050' -- INVALID ALLOWED AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[DeductibleAmount], '') <> '' AND TRY_PARSE(LNE.[DeductibleAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '051' --INVALID DEDUCTIBLE AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[CopayAmount], '') <> '' AND TRY_PARSE(LNE.[CopayAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '052' -- INVALID CO-PAYMENT AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[CoinsuranceAmount], '') <> '' AND TRY_PARSE(LNE.[CoinsuranceAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '053' -- INVALID CO-INSURANCE AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[OtherPatientResponsibilityAmount], '') <> '' AND TRY_PARSE(LNE.[OtherPatientResponsibilityAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '054' -- INVALID OTHER PATIENT AMOUNT
+				ELSE ''
+			END
+			+
+	/* NO LONGER USING THIS, AVALON WILL STORE VALUE AS NULL
+	CASE WHEN COALESCE(LNE.[LinePatientResponsibilityAmount], '') <> '' AND TRY_PARSE(LNE.[LinePatientResponsibilityAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '049' -- INVALID PATIENT RESPONSIBILITY AMOUNT
+				ELSE ''
+			END
+			+
+     */
+			CASE WHEN COALESCE([CdhpAmount], '') <> '' AND TRY_PARSE(LNE.[CdhpAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '055' -- INVALID CONSUMER-DRIVEN HEALTH PLAN PAID AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[PayerInitiatedAmount], '') <> '' AND TRY_PARSE(LNE.[PayerInitiatedAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '063' -- INVALID PAYER-INITIATED LIABILITY AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[ProviderResponsibilityAmount], '') <> '' AND TRY_PARSE(LNE.[ProviderResponsibilityAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '056' -- INVALID PROVIDER RESPONSIBILITY AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[OtherAdjustmentAmount], '') <> '' AND TRY_PARSE(LNE.[OtherAdjustmentAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '057' -- INVALID OTHER RESPONSIBILITY AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[CobAmount], '') <> '' AND TRY_PARSE(LNE.[CobAmount] AS DECIMAL(13,2)) IS NULL
+				THEN '033' -- INVALID COORDINATION OF BENEFITS/MEDICARE SUPPLEMENTAL PAYMENTS AMOUNT
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[CobIndicator], '') = ''
+				THEN '031' -- MISSING COORDINATION OF BENEFITS/MEDICARE SUPPLEMENTAL INDICATOR
+				ELSE CASE WHEN COALESCE(LNE.[CobIndicator], '') NOT IN ('Y', 'N')
+					THEN '032'	-- INVALID COORDINATION OF BENEFITS/MEDICARE SUPPLEMENTAL INDICATOR
+					ELSE ''
+				END
+			END 
+			+  
+			CASE WHEN COALESCE(LNE.[CapitationIndicator], '') NOT IN ('Y', 'N', 'U')
+				THEN '060' -- INVALID CAPITATION INDICATOR
+				ELSE ''
+			END
+			+
+			CASE WHEN COALESCE(LNE.[HpLineNumber], '') = ''
+				THEN '065' -- MISSING LINE NUMBER
+				ELSE CASE WHEN COALESCE(LNE.[HpLineNumber], '') <> '' AND TRY_PARSE(LNE.[HpLineNumber] AS INT) IS NULL
+					THEN '067'	-- INVALID LINE NUMBER
+					ELSE ''
+				END
+			END
+			+
+------------------------------------------------------------------------------------------------------------
+/*		    
+			CASE WHEN COALESCE(LNE.[ZCode], '') = '' 
+				THEN '593' -- MISSING MISSING Z-CODE
+				ELSE ''
+			END
+				
+		 --   +
+			--CASE WHEN COALESCE(LNE.[RenderingProviderInternalID], '') = '' 
+			--	THEN '594' -- MISSING RENDERING PROVIDER INTERNAL ID
+			--	ELSE ''
+			--END
+				
+		 --   +
+			--CASE WHEN COALESCE(LNE.[ReferringProviderInternalID], '') = '' 
+			--	THEN '595' -- MISSING REFERRING PROVIDER INTERNAL ID
+			--	ELSE ''
+			--END
+				
+		    +
+			CASE WHEN COALESCE(LNE.[ClaimLineUDF1Value], '') = '' 
+				THEN '596' -- MISSING CLAIM LINE UDF 1 VALUE
+				ELSE ''
+			END
+
+*/
+
+			+ 
+			CASE WHEN LNE.MalformedRecordIndicator = 'Y' THEN '585' -- malformed record
+			  ELSE ''
+            END
+	
+	/*		+
+			CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup01Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason01Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup01Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason01Code,'') <> '' THEN ''
+             ELSE '551' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup02Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason02Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup02Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason02Code,'') <> '' THEN ''
+             ELSE '554' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup03Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason03Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup03Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason03Code,'') <> '' THEN ''
+             ELSE '557' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup04Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason04Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup04Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason04Code,'') <> '' THEN ''
+             ELSE '560' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup05Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason05Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup05Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason05Code,'') <> '' THEN ''
+             ELSE '563' -- incomplete CAGC/CARC pair
+            END
+			+
+			CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup06Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason06Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup06Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason06Code,'') <> '' THEN ''
+             ELSE '566' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup07Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason07Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup07Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason07Code,'') <> '' THEN ''
+             ELSE '569' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup08Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason08Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup08Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason08Code,'') <> '' THEN ''
+             ELSE '572' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup09Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason09Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup09Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason09Code,'') <> '' THEN ''
+             ELSE '575' -- incomplete CAGC/CARC pair
+            END
+            +
+            CASE 
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup10Code,'') = ''
+              AND ISNULL(LNE.ClaimAdjustmentReason10Code,'') = '' THEN ''
+             WHEN ISNULL(LNE.ClaimAdjustmentGroup10Code,'') <> ''
+              AND ISNULL(LNE.ClaimAdjustmentReason10Code,'') <> '' THEN ''
+             ELSE '578' -- incomplete CAGC/CARC pair
+            END
+   */
+			AS ErrorCodeList
+		FROM
+					[dbo].[HpClmHistClaimLne_AsIs] LNE 
+		INNER JOIN	[dbo].[HpClmHistClaimHdr_AsIs] HDR ON LNE.ClaimHeaderRelativeRecordNumber = HDR.RelativeRecordNumber
+	)
+	INSERT INTO [dbo].[HpClmHistClaimLne_Error]
+	(
+		RelativeRecordNumber
+	,	ErrorCodeList
+	)
+	SELECT
+		RelativeRecordNumber
+	,	ErrorCodeList
+	FROM 
+		cteValClaimLne
+	WHERE 
+		ErrorCodeList <> ''
+
+	-- The following edits require another pass
+	MERGE [dbo].[HpClmHistClaimLne_Error] AS TGT
+	USING 
+	(
+		SELECT
+			LNE.RelativeRecordNumber
+		,	'064' AS ErrorCodeList  -- 064	CLAIM NUMBER MISMATCH
+		FROM
+					[dbo].[HpClmHistClaimLne_AsIs] LNE 
+		INNER JOIN	[dbo].[HpClmHistClaimHdr_AsIs] HDR ON LNE.ClaimHeaderRelativeRecordNumber = HDR.RelativeRecordNumber
+		WHERE HDR.HpClaimNumber <> LNE.HpClaimNumber
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.[ErrorCodeList] + SRC.[ErrorCodeList]
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);	
+
+	MERGE [dbo].[HpClmHistClaimLne_Error] AS TGT
+	USING 
+	(
+		SELECT
+			RelativeRecordNumber
+		,	'066' AS ErrorCodeList -- 066	DUPLICATE LINE NUMBER
+		FROM
+		(
+			SELECT
+				RelativeRecordNumber,
+				ROW_NUMBER() OVER (PARTITION BY [ClaimHeaderRelativeRecordNumber], HpLineNumber ORDER BY RelativeRecordNumber) AS DupeLineCount
+			FROM
+				[dbo].[HpClmHistClaimLne_AsIs]
+		) DUPES
+		WHERE	DupeLineCount > 1
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.[ErrorCodeList] + SRC.[ErrorCodeList]
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);
+
+	-- The following edits require another pass
+	MERGE [dbo].[HpClmHistClaimLne_Error] AS TGT
+	USING 
+	(
+		SELECT
+			RelativeRecordNumber
+		,	'504' AS ErrorCodeList -- 504	CLAIM LINE WIHOUT HEADER
+		FROM
+			[dbo].[HpClmHistClaimLne_AsIs]
+		WHERE
+			COALESCE([ClaimHeaderRelativeRecordNumber], 0) = 0
+	) AS SRC 
+	ON (TGT.RelativeRecordNumber = SRC.RelativeRecordNumber)  
+	WHEN MATCHED THEN   
+		UPDATE SET TGT.[ErrorCodeList] = TGT.[ErrorCodeList] + SRC.[ErrorCodeList]
+	WHEN NOT MATCHED THEN  
+		INSERT (RelativeRecordNumber, ErrorCodeList)  
+		VALUES (SRC.RelativeRecordNumber, SRC.ErrorCodeList);	
+
+	-- Mark invalid lines and associated claims as invalid for inclusion in Error File
+	UPDATE	HDR
+	SET		HDR.IncludeInErrorFileFlag = 1
+	FROM	
+				[dbo].[HpClmHistClaimLne_AsIs] LNE
+	INNER JOIN	[dbo].[HpClmHistClaimHdr_AsIs] HDR ON LNE.ClaimHeaderRelativeRecordNumber = HDR.RelativeRecordNumber
+	INNER JOIN	[dbo].[HpClmHistClaimLne_Error] ERR ON LNE.RelativeRecordNumber = ERR.RelativeRecordNumber
+
+	UPDATE	LNE
+	SET		LNE.IncludeInErrorFileFlag = 1
+	FROM	
+				[dbo].[HpClmHistClaimHdr_AsIs] HDR
+	INNER JOIN	[dbo].[HpClmHistClaimLne_AsIs] LNE ON HDR.RelativeRecordNumber = LNE.ClaimHeaderRelativeRecordNumber
+	WHERE	HDR.IncludeInErrorFileFlag = 1
+
+	
+	UPDATE	LNE
+	SET		LNE.IncludeInErrorFileFlag = 1
+	FROM
+				[dbo].[HpClmHistClaimLne_AsIs] LNE
+	INNER JOIN	[dbo].[HpClmHistClaimLne_Error] ERR ON LNE.RelativeRecordNumber = ERR.RelativeRecordNumber
+	
+
+END
